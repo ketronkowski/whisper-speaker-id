@@ -16,6 +16,10 @@ CACHE_FILE = CACHE_DIR / "embeddings.pkl"
 #   "segments": {
 #       (abs_path_str, mtime, speaker_id, start_sec): np.ndarray,
 #       ...
+#   },
+#   "samples": {
+#       (abs_path_str, mtime): np.ndarray,   # standalone M4A reference samples
+#       ...
 #   }
 # }
 
@@ -55,6 +59,22 @@ def set_cached_segment(
     cache: dict, path: Path, speaker_id: str, start_sec: float, embedding: np.ndarray
 ) -> None:
     cache.setdefault("segments", {})[_segment_key(path, speaker_id, start_sec)] = embedding
+
+
+def _sample_key(path: Path) -> tuple:
+    """Cache key for a standalone sample file (e.g. a reference M4A)."""
+    stat = path.stat()
+    return (str(path.resolve()), stat.st_mtime)
+
+
+def get_cached_sample(cache: dict, path: Path) -> Optional[np.ndarray]:
+    """Return a cached embedding for a sample file, or None on cache miss."""
+    return cache.get("samples", {}).get(_sample_key(path))
+
+
+def set_cached_sample(cache: dict, path: Path, embedding: np.ndarray) -> None:
+    """Store an embedding for a sample file in the cache."""
+    cache.setdefault("samples", {})[_sample_key(path)] = embedding
 
 
 def clear_cache() -> None:

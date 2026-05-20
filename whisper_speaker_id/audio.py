@@ -33,6 +33,59 @@ def load_audio(audio_path: Path, audio_name: str) -> tuple[Path, int]:
     return audio_path, TARGET_SAMPLE_RATE
 
 
+def load_full_audio(audio_path: Path) -> tuple[np.ndarray, int]:
+    """
+    Decode an entire audio file to float32 mono PCM at TARGET_SAMPLE_RATE.
+
+    Use this for short standalone sample files (e.g. reference M4As) where
+    there is no known start/end time.
+    """
+    ffmpeg = _require_ffmpeg()
+    cmd = [
+        ffmpeg,
+        "-loglevel", "error",
+        "-i", str(audio_path),
+        "-f", "f32le",
+        "-acodec", "pcm_f32le",
+        "-ac", "1",
+        "-ar", str(TARGET_SAMPLE_RATE),
+        "pipe:1",
+    ]
+    result = subprocess.run(cmd, capture_output=True, check=True)
+    samples = np.frombuffer(result.stdout, dtype=np.float32).copy()
+    return samples, TARGET_SAMPLE_RATE
+
+
+def save_segment(
+    audio_path: Path,
+    start_sec: float,
+    end_sec: float,
+    dest_path: Path,
+) -> None:
+    """
+    Encode a time-range slice of audio_path and write it to dest_path as AAC/M4A.
+
+    dest_path parent directories are created if needed.
+    """
+    ffmpeg = _require_ffmpeg()
+    duration = end_sec - start_sec
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg,
+        "-loglevel", "error",
+        "-ss", str(start_sec),
+        "-t", str(duration),
+        "-i", str(audio_path),
+        "-c:a", "aac",
+        "-ar", "16000",
+        "-ac", "1",
+        "-b:a", "64k",
+        "-y",
+        str(dest_path),
+    ]
+    subprocess.run(cmd, capture_output=True, check=True)
+
+
 def extract_segment(
     audio: Path,
     start_sec: float,

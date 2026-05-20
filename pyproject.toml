@@ -17,6 +17,7 @@ dependencies = [
     "pyannote.audio>=3.1",
     "huggingface_hub>=0.20",
     "omegaconf>=2.1",
+    "prompt_toolkit>=3.0",
 ]
 
 [project.scripts]
