@@ -1,57 +1,66 @@
-"""Audio segment extraction from M4A/audio files using pydub."""
+"""Audio segment extraction using ffmpeg subprocess (no pydub/audioop dependency)."""
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
 
 MIN_SEGMENT_DURATION = 1.0  # seconds — segments shorter than this are skipped
+TARGET_SAMPLE_RATE = 16000
 
 
-def get_audio_format(audio_name: str) -> str:
-    """Infer pydub format string from filename."""
-    suffix = Path(audio_name).suffix.lower()
-    return {
-        ".m4a": "m4a",
-        ".mp3": "mp3",
-        ".wav": "wav",
-        ".flac": "flac",
-        ".ogg": "ogg",
-        ".aac": "aac",
-    }.get(suffix, "m4a")  # default to m4a (most common for MacWhisper)
+def _require_ffmpeg() -> str:
+    path = shutil.which("ffmpeg")
+    if not path:
+        raise RuntimeError(
+            "ffmpeg not found on PATH. Install it with: brew install ffmpeg"
+        )
+    return path
 
 
-def load_audio(audio_path: Path, audio_name: str) -> tuple:
+def load_audio(audio_path: Path, audio_name: str) -> tuple[Path, int]:
     """
-    Load an audio file using pydub.
+    Return (audio_path, TARGET_SAMPLE_RATE).
 
-    Returns (AudioSegment, sample_rate).
+    Each segment is decoded on demand by extract_segment via ffmpeg.
+    This tuple keeps the call-site API stable.
     """
-    from pydub import AudioSegment
-
-    fmt = get_audio_format(audio_name)
-    audio = AudioSegment.from_file(str(audio_path), format=fmt)
-    return audio, audio.frame_rate
+    _ = audio_name  # unused but kept for API compatibility
+    _require_ffmpeg()
+    return audio_path, TARGET_SAMPLE_RATE
 
 
 def extract_segment(
-    audio,
+    audio: Path,
     start_sec: float,
     end_sec: float,
-    target_sample_rate: int = 16000,
+    target_sample_rate: int = TARGET_SAMPLE_RATE,
 ) -> tuple[np.ndarray, int]:
     """
-    Slice an AudioSegment by time range and return (waveform, sample_rate).
+    Decode a time-range slice of an audio file via ffmpeg.
 
-    waveform is a float32 numpy array of shape (samples,) in [-1, 1].
+    Returns (waveform, sample_rate) where waveform is float32 in [-1, 1].
+    audio: Path to the source audio file (as returned by load_audio).
     """
-    start_ms = int(start_sec * 1000)
-    end_ms = int(end_sec * 1000)
-    segment = audio[start_ms:end_ms]
+    ffmpeg = _require_ffmpeg()
+    duration = end_sec - start_sec
 
-    # Normalise to mono, 16-bit PCM, target sample rate for pyannote
-    segment = segment.set_channels(1).set_sample_width(2).set_frame_rate(target_sample_rate)
+    cmd = [
+        ffmpeg,
+        "-loglevel", "error",
+        "-ss", str(start_sec),
+        "-t", str(duration),
+        "-i", str(audio),
+        "-f", "f32le",          # raw float32 little-endian PCM
+        "-acodec", "pcm_f32le",
+        "-ac", "1",             # mono
+        "-ar", str(target_sample_rate),
+        "pipe:1",               # write to stdout
+    ]
 
-    samples = np.array(segment.get_array_of_samples(), dtype=np.float32) / 32768.0
+    result = subprocess.run(cmd, capture_output=True, check=True)
+    samples = np.frombuffer(result.stdout, dtype=np.float32).copy()
     return samples, target_sample_rate

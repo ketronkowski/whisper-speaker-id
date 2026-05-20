@@ -45,6 +45,28 @@ class WhisperFile:
     metadata: dict          # raw metadata dict for rewriting
 
 
+def _parse_speaker_id(speaker_field) -> str:
+    """
+    Extract a speaker ID from the segment's speaker field.
+
+    MacWhisper exports use a dict: {"id": "...", "name": "...", "color": N}
+    Older/alternate formats may use a plain string ID.
+    """
+    if isinstance(speaker_field, dict):
+        return speaker_field.get("id", "")
+    return str(speaker_field) if speaker_field else ""
+
+
+def _ms_to_sec(value) -> float:
+    """Convert a timestamp that may be in milliseconds to seconds.
+
+    MacWhisper stores timestamps in milliseconds (e.g. 81140 = 81.14 s).
+    Values > 10000 are assumed to be ms; smaller values are treated as seconds.
+    """
+    v = float(value)
+    return v / 1000.0 if v > 10_000 else v
+
+
 def load_whisper_file(path: Path) -> WhisperFile:
     """Parse a .whisper ZIP and return a WhisperFile."""
     with zipfile.ZipFile(path, "r") as zf:
@@ -59,12 +81,16 @@ def load_whisper_file(path: Path) -> WhisperFile:
         for s in metadata.get("speakers", [])
     ]
 
+    # MacWhisper uses "transcripts" (plural); fall back to "transcript"
+    raw_segments = metadata.get("transcripts", metadata.get("transcript", []))
+
     segments: list[Segment] = []
-    for seg in metadata.get("transcript", []):
-        speaker_id = seg.get("speaker", "")
-        # Support both "start"/"end" and "startTime"/"endTime" key styles
-        start = float(seg.get("start", seg.get("startTime", 0.0)))
-        end = float(seg.get("end", seg.get("endTime", 0.0)))
+    for seg in raw_segments:
+        speaker_field = seg.get("speaker", "")
+        speaker_id = _parse_speaker_id(speaker_field)
+
+        start = _ms_to_sec(seg.get("start", seg.get("startTime", 0.0)))
+        end = _ms_to_sec(seg.get("end", seg.get("endTime", 0.0)))
         text = seg.get("text", "")
         segments.append(Segment(speaker_id=speaker_id, start=start, end=end, text=text))
 
@@ -79,10 +105,9 @@ def load_whisper_file(path: Path) -> WhisperFile:
 
 def extract_audio(whisper_path: Path, audio_name: str, dest_dir: Path) -> Path:
     """Extract the audio file from the ZIP to dest_dir. Returns the extracted path."""
-    dest_path = dest_dir / audio_name
     with zipfile.ZipFile(whisper_path, "r") as zf:
         zf.extract(audio_name, dest_dir)
-    return dest_path
+    return dest_dir / audio_name
 
 
 def update_whisper_file(whisper_path: Path, name_map: dict[str, str]) -> None:
@@ -91,7 +116,6 @@ def update_whisper_file(whisper_path: Path, name_map: dict[str, str]) -> None:
 
     name_map: {speaker_id -> new_name}
     """
-    # Write to a temp file first, then atomically replace
     tmp_fd, tmp_name = tempfile.mkstemp(
         suffix=".whisper", dir=whisper_path.parent, prefix=".tmp_"
     )
@@ -109,12 +133,17 @@ def update_whisper_file(whisper_path: Path, name_map: dict[str, str]) -> None:
                             if speaker["id"] in name_map:
                                 speaker["name"] = name_map[speaker["id"]]
 
+                        # Also update inline speaker dicts in transcripts
+                        for seg in metadata.get("transcripts", metadata.get("transcript", [])):
+                            sp = seg.get("speaker")
+                            if isinstance(sp, dict) and sp.get("id") in name_map:
+                                sp["name"] = name_map[sp["id"]]
+
                         dst_zf.writestr(
                             "metadata.json",
                             json.dumps(metadata, ensure_ascii=False, indent=2),
                         )
                     else:
-                        # Audio file: store without re-compressing (M4A is already compressed)
                         data = src_zf.read(item)
                         dst_zf.writestr(
                             zipfile.ZipInfo(item.filename),
