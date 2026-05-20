@@ -136,6 +136,44 @@ def _average_embeddings(accumulated: dict[str, list[np.ndarray]]) -> dict[str, n
 # ---------------------------------------------------------------------------
 
 
+def _prompt_confirm(display: str, suggestion: str, score: float) -> str | None:
+    """
+    For borderline matches: accept suggestion, reject, or type a custom name.
+
+    Returns the name to assign, or None to skip.
+    """
+    click.echo(
+        f"  ? {display!r}  →  {suggestion!r}  (score={score:.3f})"
+        f"  [y]es / [n]o / type a name: ",
+        nl=False,
+    )
+    response = input().strip()
+    if response.lower() == "y":
+        return suggestion
+    if response.lower() in ("n", ""):
+        return None
+    return response  # custom name entered
+
+
+def _prompt_no_match(display: str, score: float) -> str | None:
+    """
+    For poor matches: assign 'Unknown', type a custom name, or skip.
+
+    Returns the name to assign, or None to skip.
+    """
+    click.echo(
+        f"  ✗ {display!r}  (no match, score={score:.3f})"
+        f"  [u]nknown / type a name / [s]kip: ",
+        nl=False,
+    )
+    response = input().strip()
+    if response.lower() == "u":
+        return "Unknown"
+    if response.lower() in ("s", ""):
+        return None
+    return response  # custom name entered
+
+
 @click.group()
 @click.version_option()
 def main():
@@ -243,9 +281,9 @@ def identify(input_path: Path, references_path: Optional[Path], dry_run: bool):
     click.echo()
     for result in results:
         if result.action == "skip" or result.best_name is None:
-            click.echo(
-                f"  ✗ {result.unknown_display_name!r}  →  (no match, score={result.score:.3f})"
-            )
+            chosen = _prompt_no_match(result.unknown_display_name, result.score)
+            if chosen:
+                name_map[result.unknown_speaker_id] = chosen
             continue
 
         if result.action == "auto":
@@ -256,13 +294,11 @@ def identify(input_path: Path, references_path: Optional[Path], dry_run: bool):
             name_map[result.unknown_speaker_id] = result.best_name
 
         elif result.action == "confirm":
-            answer = click.confirm(
-                f"  ? {result.unknown_display_name!r}  →  {result.best_name!r}"
-                f"  (score={result.score:.3f}) — accept?",
-                default=False,
+            chosen = _prompt_confirm(
+                result.unknown_display_name, result.best_name, result.score
             )
-            if answer:
-                name_map[result.unknown_speaker_id] = result.best_name
+            if chosen:
+                name_map[result.unknown_speaker_id] = chosen
 
     if not name_map:
         click.echo("\nNo speakers updated.")
