@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "whisper-speaker-id"
+version = "0.1.0"
+description = "Automatically identify speakers in MacWhisper transcripts using voice embeddings"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+keywords = ["whisper", "speaker", "diarization", "pyannote", "transcription"]
+dependencies = [
+    "click>=8.0",
+    "numpy>=1.24",
+    "scipy>=1.11",
+    "pydub>=0.25",
+    "pyannote.audio>=3.1",
+    "huggingface_hub>=0.20",
+]
+
+[project.scripts]
+whisper-speaker-id = "whisper_speaker_id.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ktronkowski/whisper-speaker-id"
+Repository = "https://github.com/ktronkowski/whisper-speaker-id"
+Issues = "https://github.com/ktronkowski/whisper-speaker-id/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["whisper_speaker_id"]
