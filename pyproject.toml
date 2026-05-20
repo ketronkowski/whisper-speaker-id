@@ -23,9 +23,9 @@ dependencies = [
 whisper-speaker-id = "whisper_speaker_id.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/ktronkowski/whisper-speaker-id"
-Repository = "https://github.com/ktronkowski/whisper-speaker-id"
-Issues = "https://github.com/ktronkowski/whisper-speaker-id/issues"
+Homepage = "https://github.com/kevin-tronkowski_hpeprod/whisper-speaker-id"
+Repository = "https://github.com/kevin-tronkowski_hpeprod/whisper-speaker-id"
+Issues = "https://github.com/kevin-tronkowski_hpeprod/whisper-speaker-id/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["whisper_speaker_id"]
