@@ -18,15 +18,17 @@ dependencies = [
     "huggingface_hub>=0.20",
     "omegaconf>=2.1",
     "prompt_toolkit>=3.0",
+    "fastapi>=0.100",
+    "uvicorn>=0.22",
 ]
 
 [project.scripts]
 whisper-speaker-id = "whisper_speaker_id.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/kevin-tronkowski_hpeprod/whisper-speaker-id"
-Repository = "https://github.com/kevin-tronkowski_hpeprod/whisper-speaker-id"
-Issues = "https://github.com/kevin-tronkowski_hpeprod/whisper-speaker-id/issues"
+Homepage = "https://github.com/ketronkowski/whisper-speaker-id"
+Repository = "https://github.com/ketronkowski/whisper-speaker-id"
+Issues = "https://github.com/ketronkowski/whisper-speaker-id/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["whisper_speaker_id"]
