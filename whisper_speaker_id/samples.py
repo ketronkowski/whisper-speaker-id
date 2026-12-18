@@ -243,6 +243,35 @@ def migrate_whisper_refs(drop_zone: Path, samples_dir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Deletion — "forget" a misidentified speaker's reference profile
+# ---------------------------------------------------------------------------
+
+
+def delete_speaker_samples(speaker_name: str, samples_dir: Path) -> int:
+    """
+    Permanently delete all stored voice samples for `speaker_name` from
+    {samples_dir}/{speaker_name}/, forgetting the reference profile entirely
+    (it will be re-learned from scratch the next time it's confirmed).
+
+    Returns the number of .m4a sample files that were deleted (0 if the
+    speaker had no samples directory — not an error, just a no-op).
+
+    Raises ValueError if `speaker_name` looks like a path-traversal attempt
+    (contains "/", "\\", or "..") rather than a plain speaker name.
+    """
+    if not speaker_name or "/" in speaker_name or "\\" in speaker_name or ".." in speaker_name:
+        raise ValueError(f"Invalid speaker name: {speaker_name!r}")
+
+    speaker_dir = samples_dir / speaker_name
+    if not speaker_dir.exists() or not speaker_dir.is_dir():
+        return 0
+
+    deleted = len(list(speaker_dir.glob("*.m4a")))
+    shutil.rmtree(speaker_dir)
+    return deleted
+
+
+# ---------------------------------------------------------------------------
 # Reference embedding loading
 # ---------------------------------------------------------------------------
 

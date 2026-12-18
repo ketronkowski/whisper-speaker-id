@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 from collections import defaultdict
@@ -11,6 +12,7 @@ from typing import Optional
 import click
 import numpy as np
 
+from .analyze import analyze_whisper_file
 from .audio import MIN_SEGMENT_DURATION, extract_segment, load_audio
 from .cache import (
     CACHE_FILE,
@@ -147,128 +149,84 @@ def main():
 
 @main.command()
 @click.option(
-    "--input", "input_path",
-    required=True,
-    type=click.Path(exists=True, path_type=Path),
-    help="Path to the target .whisper file.",
+        "--input", "input_path",
+        required=True,
+        type=click.Path(exists=True, path_type=Path),
+        help="Path to the target .whisper file.",
 )
 @click.option(
-    "--drop-zone", "drop_zone_path",
-    default=None,
-    type=click.Path(path_type=Path),
-    help="Folder to scan for incoming .whisper reference files (uses config default if omitted).",
+        "--drop-zone", "drop_zone_path",
+        default=None,
+        type=click.Path(path_type=Path),
+        help="Folder to scan for incoming .whisper reference files (uses config default if omitted).",
 )
 @click.option(
-    "--samples-dir", "samples_dir_path",
-    default=None,
-    type=click.Path(path_type=Path),
-    help="Folder where speaker sample M4As are stored (uses config default if omitted).",
+        "--samples-dir", "samples_dir_path",
+        default=None,
+        type=click.Path(path_type=Path),
+        help="Folder where speaker sample M4As are stored (uses config default if omitted).",
 )
 @click.option("--dry-run", is_flag=True, help="Show what would change without writing.")
 def identify(input_path: Path, drop_zone_path: Optional[Path], samples_dir_path: Optional[Path], dry_run: bool):
-    """Identify generic speakers in a .whisper file and write real names back."""
-    cfg = load_config()
-    hf_token = _require_token(cfg)
+        """Identify generic speakers in a .whisper file and write real names back."""
+        cfg = load_config()
+        hf_token = _require_token(cfg)
 
-    drop_zone = drop_zone_path or cfg.drop_zone
-    samples_dir = samples_dir_path or cfg.samples_dir
+        drop_zone = drop_zone_path or cfg.drop_zone
+        samples_dir = samples_dir_path or cfg.samples_dir
 
-    if not drop_zone.exists():
-        click.echo(f"Warning: drop zone folder not found: {drop_zone}", err=True)
+        if not drop_zone.exists():
+            click.echo(f"Warning: drop zone folder not found: {drop_zone}", err=True)
 
-    # Auto-migrate any new .whisper reference files and move stray speaker subdirs
-    from .samples import extract_speaker_samples, load_reference_embeddings, migrate_whisper_refs
-    migrate_whisper_refs(drop_zone, samples_dir)
+        # Auto-migrate any new .whisper reference files and move stray speaker subdirs
+        from .samples import extract_speaker_samples, load_reference_embeddings, migrate_whisper_refs
+        migrate_whisper_refs(drop_zone, samples_dir)
 
-    click.echo("Loading embedding model…")
-    from .embeddings import load_model
-    inference = load_model(hf_token)
+        click.echo("Loading embedding model…")
+        from .embeddings import load_model
+        inference = load_model(hf_token)
 
-    cache = load_cache()
+        cache = load_cache()
 
-    # Load reference embeddings from speaker directories
-    click.echo("\nLoading reference embeddings…")
-    reference_embeddings = load_reference_embeddings(samples_dir, inference, cache)
+        # Load reference embeddings from speaker directories
+        click.echo("\nLoading reference embeddings…")
+        reference_embeddings = load_reference_embeddings(samples_dir, inference, cache)
 
-    if not reference_embeddings:
-        click.echo(
-            f"Error: no speaker directories with .m4a samples found in {samples_dir}.\n"
-            "Run 'whisper-speaker-id build-cache' after placing reference files.",
-            err=True,
-        )
-        sys.exit(1)
+        if not reference_embeddings:
+            click.echo(
+                f"Error: no speaker directories with .m4a samples found in {samples_dir}.\n"
+                "Run 'whisper-speaker-id build-cache' after placing reference files.",
+                err=True,
+            )
+            sys.exit(1)
 
-    click.echo(f"Known speakers ({len(reference_embeddings)}): {', '.join(sorted(reference_embeddings))}")
+        click.echo(f"Known speakers ({len(reference_embeddings)}): {', '.join(sorted(reference_embeddings))}")
 
-    # Target file
-    click.echo(f"\nEmbedding unknown speakers in {input_path.name}…")
-    target_wfile = load_whisper_file(input_path)
+        # Analyze the target file
+        click.echo(f"\nEmbedding unknown speakers in {input_path.name}…")
 
-    generic_speakers = [s for s in target_wfile.speakers if is_generic_name(s.name)]
-    if not generic_speakers:
-        click.echo("No generic speakers found — nothing to do.")
-        save_cache(cache)
-        return
+        def _on_progress(msg: str) -> None:
+            click.echo(msg)
 
-    if not target_wfile.audio_name:
-        click.echo(f"Error: no audio entry in {input_path.name}", err=True)
-        sys.exit(1)
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        audio_path = extract_audio(input_path, target_wfile.audio_name, Path(tmpdir))
-
-        # Group segments by speaker
-        seg_by_speaker: dict[str, list] = defaultdict(list)
-        for seg in target_wfile.segments:
-            if seg.speaker_id:
-                seg_by_speaker[seg.speaker_id].append(seg)
-
-        # Embed each generic speaker
-        target_embeddings: dict[str, np.ndarray] = {}
-        for speaker in generic_speakers:
-            seg_embeddings: list[np.ndarray] = []
-            for seg in seg_by_speaker.get(speaker.id, []):
-                if seg.duration < MIN_SEGMENT_DURATION:
-                    continue
-                cached = get_cached_segment(cache, input_path, speaker.id, seg.start)
-                if cached is not None:
-                    seg_embeddings.append(cached)
-                    continue
-                try:
-                    waveform, sr = extract_segment(audio_path, seg.start, seg.end)
-                    from .embeddings import compute_embedding
-                    emb = compute_embedding(inference, waveform, sr)
-                    set_cached_segment(cache, input_path, speaker.id, seg.start, emb)
-                    seg_embeddings.append(emb)
-                except Exception as exc:
-                    click.echo(
-                        f"  Warning: embedding {speaker.name} @{seg.start:.1f}s: {exc}",
-                        err=True,
-                    )
-            if seg_embeddings:
-                target_embeddings[speaker.id] = np.mean(seg_embeddings, axis=0)
-
-        save_cache(cache)
-
-        if not target_embeddings:
-            click.echo("Warning: could not compute embeddings for any speaker.", err=True)
-            return
-
-        # Match and assign
-        display_names = {s.id: s.name for s in target_wfile.speakers}
-        results = match_speakers(
-            target_embeddings,
-            display_names,
-            reference_embeddings,
+        matches, display_names, seg_by_speaker = analyze_whisper_file(
+            input_path=input_path,
+            inference=inference,
+            cache=cache,
+            reference_embeddings=reference_embeddings,
             auto_threshold=cfg.thresholds.auto_assign,
             confirm_threshold=cfg.thresholds.confirm,
+            on_progress=_on_progress,
         )
+
+        if not matches:
+            click.echo("No generic speakers found — nothing to do.")
+            return
 
         known_names = sorted(reference_embeddings.keys())
         name_map: dict[str, str] = {}
 
         click.echo()
-        for result in results:
+        for result in matches:
             if result.action == "skip" or result.best_name is None:
                 chosen = _prompt_no_match(result.unknown_display_name, result.score, known_names)
             elif result.action == "auto":
@@ -297,11 +255,15 @@ def identify(input_path: Path, drop_zone_path: Optional[Path], samples_dir_path:
         # Save samples for each assigned speaker (before writing the file)
         if not dry_run:
             click.echo(f"\nSaving speaker samples to references…")
-            for speaker_id, assigned_name in name_map.items():
-                segs = seg_by_speaker.get(speaker_id, [])
-                saved = extract_speaker_samples(assigned_name, segs, audio_path, samples_dir)
-                if saved:
-                    click.echo(f"  {assigned_name!r}: saved {len(saved)} sample(s)")
+            with tempfile.TemporaryDirectory() as tmpdir:
+                target_wfile = load_whisper_file(input_path)
+                if target_wfile.audio_name:
+                    audio_path = extract_audio(input_path, target_wfile.audio_name, Path(tmpdir))
+                    for speaker_id, assigned_name in name_map.items():
+                        segs = seg_by_speaker.get(speaker_id, [])
+                        saved = extract_speaker_samples(assigned_name, segs, audio_path, samples_dir)
+                        if saved:
+                            click.echo(f"  {assigned_name!r}: saved {len(saved)} sample(s)")
 
         # Write names back to the .whisper file
         click.echo(f"\nUpdating {len(name_map)} speaker(s) in {input_path.name}…")
@@ -428,3 +390,192 @@ def config_init():
         click.echo(f"Backed up old config to {backup}")
     click.echo(f"Written new config to {CONFIG_FILE}")
     click.echo("Edit it to add your HuggingFace token.")
+
+
+# ---------------------------------------------------------------------------
+# analyze command — non-interactive, JSON output (for Obsidian plugin integration)
+# ---------------------------------------------------------------------------
+
+
+@main.command("analyze")
+@click.option(
+    "--input", "input_path",
+    required=True,
+    type=click.Path(exists=True, path_type=Path),
+    help="Path to the target .whisper file.",
+)
+@click.option(
+    "--samples-dir", "samples_dir_path",
+    default=None,
+    type=click.Path(path_type=Path),
+    help="Folder where speaker sample M4As are stored (uses config default if omitted).",
+)
+def analyze_cmd(input_path: Path, samples_dir_path: Optional[Path]):
+    """Analyze speakers in a .whisper file and output results as JSON (stdout).
+
+    Non-interactive — no prompts. Suitable for scripted integration.
+    Output format matches the HTTP API /analyze endpoint.
+    """
+    cfg = load_config()
+    hf_token = _require_token(cfg)
+
+    samples_dir = samples_dir_path or cfg.samples_dir
+
+    from .samples import load_reference_embeddings, migrate_whisper_refs
+    from .embeddings import load_model
+
+    migrate_whisper_refs(cfg.drop_zone, samples_dir)
+
+    inference = load_model(hf_token)
+    cache = load_cache()
+    reference_embeddings = load_reference_embeddings(samples_dir, inference, cache)
+
+    matches, _display_names, _segs = analyze_whisper_file(
+        input_path=input_path,
+        inference=inference,
+        cache=cache,
+        reference_embeddings=reference_embeddings,
+        auto_threshold=cfg.thresholds.auto_assign,
+        confirm_threshold=cfg.thresholds.confirm,
+        on_progress=lambda msg: click.echo(msg, err=True),
+    )
+
+    output = {
+        "speakers": [
+            {
+                "speaker_uuid": r.unknown_speaker_id,
+                "display_name": r.unknown_display_name,
+                "best_match": r.best_name,
+                "score": round(r.score, 4),
+                "action": r.action,
+            }
+            for r in matches
+        ],
+        "known_speakers": sorted(reference_embeddings.keys()),
+    }
+
+    click.echo(json.dumps(output, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# apply command — write name mappings back to a .whisper file (no ML)
+# ---------------------------------------------------------------------------
+
+
+@main.command("apply")
+@click.option(
+    "--input", "input_path",
+    required=True,
+    type=click.Path(exists=True, path_type=Path),
+    help="Path to the target .whisper file.",
+)
+@click.option(
+    "--name-map", "name_map_json",
+    required=True,
+    help='JSON object mapping speaker UUIDs to real names, e.g. \'{"uuid1": "Alice", "uuid2": "Bob"}\'',
+)
+def apply_cmd(input_path: Path, name_map_json: str):
+    """Apply speaker name mappings to a .whisper file (no ML — fast).
+
+    name_map is a JSON object: {speaker_uuid: real_name, ...}
+    """
+    try:
+        name_map = json.loads(name_map_json)
+    except json.JSONDecodeError as exc:
+        click.echo(f"Error: invalid JSON in --name-map: {exc}", err=True)
+        sys.exit(1)
+
+    if not isinstance(name_map, dict):
+        click.echo("Error: --name-map must be a JSON object", err=True)
+        sys.exit(1)
+
+    if not name_map:
+        click.echo("No mappings provided — nothing to do.")
+        return
+
+    update_whisper_file(input_path, name_map)
+    click.echo(f"Updated {len(name_map)} speaker(s) in {input_path.name}.")
+
+
+# ---------------------------------------------------------------------------
+# forget-speaker command — delete a speaker's reference voice samples (no ML)
+# ---------------------------------------------------------------------------
+
+
+@main.command("forget-speaker")
+@click.option(
+    "--name", "speaker_name",
+    required=True,
+    help="Reference speaker name whose stored voice samples should be deleted.",
+)
+@click.option(
+    "--samples-dir", "samples_dir_path",
+    default=None,
+    type=click.Path(path_type=Path),
+    help="Folder where speaker sample M4As are stored (uses config default if omitted).",
+)
+def forget_speaker_cmd(speaker_name: str, samples_dir_path: Optional[Path]):
+    """Permanently delete all stored voice samples for a speaker (no ML — fast).
+
+    Fallback for the HTTP DELETE /speakers/{name} endpoint, used by the
+    Obsidian plugin's "wipe cache" action when the daemon isn't reachable.
+    """
+    from .samples import delete_speaker_samples
+
+    cfg = load_config()
+    samples_dir = samples_dir_path or cfg.samples_dir
+
+    try:
+        deleted = delete_speaker_samples(speaker_name, samples_dir)
+    except ValueError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+
+    if deleted == 0:
+        click.echo(f"No stored samples found for speaker: {speaker_name}", err=True)
+        sys.exit(1)
+
+    click.echo(f"Deleted {deleted} sample(s) for speaker: {speaker_name}")
+
+
+# ---------------------------------------------------------------------------
+# serve command — start the HTTP integration server
+# ---------------------------------------------------------------------------
+
+
+@main.command("serve")
+@click.option("--port", default=8765, show_default=True, help="TCP port to listen on.")
+@click.option("--host", default="127.0.0.1", show_default=True, help="Host address to bind.")
+def serve_cmd(port: int, host: str):
+    """Start the HTTP speaker-identification server (for Obsidian plugin integration).
+
+    The server loads the embedding model once at startup and keeps it in memory,
+    making repeated analyses fast. Listens on http://{host}:{port}.
+
+    Endpoints:
+      GET  /health           — liveness check
+      GET  /speakers         — list known reference speakers
+      POST /analyze          — identify speakers in a .whisper file
+      POST /apply            — write name mappings to a .whisper file
+      POST /save-samples     — save voice samples to the reference library
+    """
+    try:
+        import uvicorn
+    except ImportError:
+        click.echo(
+            "Error: uvicorn is required for the serve command.\n"
+            "Install it with: pip install uvicorn",
+            err=True,
+        )
+        sys.exit(1)
+
+    click.echo(f"Starting whisper-speaker-id server on http://{host}:{port} …")
+    click.echo("Loading embedding model — this may take 10–30 s on first run.")
+
+    uvicorn.run(
+        "whisper_speaker_id.server:app",
+        host=host,
+        port=port,
+        log_level="info",
+    )
+
