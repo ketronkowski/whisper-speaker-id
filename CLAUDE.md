@@ -9,10 +9,14 @@ working on this repository. Read `README.md` for user-facing documentation.
 
 **Purpose:** CLI tool that identifies generic speakers ("Speaker 1") in MacWhisper `.whisper` transcript files by comparing voice embeddings against a reference library, then writes real names back in-place.
 
-**Version:** 0.2.0  
+**Version:** 0.3.0  
 **Language:** Python 3.11+  
 **Install method:** `pipx install <local-path>` — binary at `~/.local/bin/whisper-speaker-id`  
 **Entry point:** `whisper_speaker_id/cli.py` → `main()` (Click group)
+
+The tool can run in two modes:
+- **CLI mode** — one-shot analysis and interactive terminal prompts (original mode)
+- **HTTP daemon mode** — long-running FastAPI server (`serve` command) that keeps the ML model loaded for fast repeated calls from the Obsidian plugin
 
 ---
 
@@ -21,7 +25,7 @@ working on this repository. Read `README.md` for user-facing documentation.
 ```
 whisper_speaker_id/
     __init__.py          — empty
-    cli.py               — Click CLI: identify, build-cache, cache, config commands
+    cli.py               — Click CLI: identify, build-cache, cache, config, analyze, apply, serve commands
     config.py            — TOML config loader + Config dataclass
     audio.py             — ffmpeg-based audio I/O (no pydub)
     embeddings.py        — pyannote/embedding model loader + compute_embedding()
@@ -29,6 +33,8 @@ whisper_speaker_id/
     matcher.py           — cosine similarity matching + MatchResult dataclass
     samples.py           — sample extraction, migration, reference loading
     whisper_file.py      — MacWhisper .whisper ZIP reader/writer
+    analyze.py           — pure analyze_whisper_file() function (no side effects)
+    server.py            — FastAPI HTTP daemon (5 endpoints, keeps ML model loaded)
 
 automator/
     Identify Whisper Speakers.workflow/   — Finder Quick Action (Automator)
@@ -84,12 +90,108 @@ Reads and writes MacWhisper `.whisper` files. **Critical format notes:**
 - `extract_audio(whisper_path, audio_name, dest_dir)` → extracted `Path`
 - `update_whisper_file(path, name_map: dict[speaker_id, new_name])` — in-place rewrite via temp file
 - `is_generic_name(name)` — matches `^(Speaker|SPEAKER)\s*\d+$`
+- `longest_segment_by_speaker(segments)` → `{speaker_id: Segment}` — each speaker's single longest-duration segment
+- `best_segment_for_playback(segments, speaker_id, max_end)` → `Segment | None` — like above, but skips any segment whose `start` is ≥ `max_end` (the audio's real duration), falling back to the next-longest in-bounds segment. Used by `/extract-clip` to avoid extracting a silent/garbage clip when `_ms_to_sec` misclassifies an early segment's timestamp units.
 
 **`update_whisper_file` updates two places in metadata.json:**
 1. The `speakers` list (top-level)
 2. The inline `speaker` dict in every transcript segment
 
-### `audio.py`
+### `analyze.py`
+
+Pure function, no side effects, no user interaction. Used by both the `analyze` CLI command and the HTTP server's `/analyze` endpoint.
+
+```python
+def analyze_whisper_file(
+    whisper_path: str | Path,
+    cfg: Config | None = None,
+) -> tuple[list[MatchResult], dict[str, str], dict[str, list]]:
+    """
+    Returns: (matches, display_names, seg_by_speaker)
+    - matches:          list[MatchResult] sorted by score descending
+    - display_names:    {speaker_uuid: "Speaker 1"}
+    - seg_by_speaker:   {speaker_uuid: [segment, ...]}
+    """
+```
+
+The function follows the same flow as `identify` but skips all interactive prompts and file writes. The caller decides what to do with the results.
+
+### `server.py`
+
+FastAPI HTTP daemon. Start with `whisper-speaker-id serve [--port 8765]`.
+
+**Endpoints:**
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/health` | Returns `{"status":"ok","model_loaded":true}` when ready |
+| `POST` | `/analyze` | Run voice analysis on a `.whisper` file |
+| `POST` | `/apply` | Write name assignments back to a `.whisper` file |
+| `POST` | `/save-samples` | Save voice samples to the reference library |
+| `GET` | `/speakers` | List all known speaker names in the reference library |
+| `POST` | `/extract-clip` | Lazily extract (and cache) a speaker's longest utterance for playback |
+
+**`/analyze` request/response:**
+```json
+// Request
+{ "whisper_path": "/abs/path/to/file.whisper" }
+
+// Response
+{
+  "speakers": [
+    {
+      "speaker_uuid": "UUID-string",
+      "display_name": "Speaker 1",
+      "best_match": "Kevin Tronkowski",
+      "score": 0.83,
+      "action": "auto"   // "auto" | "confirm" | "skip"
+    }
+  ],
+  "known_speakers": ["Alice Smith", "Bob Jones"]
+}
+```
+
+**`/apply` request:**
+```json
+{ "whisper_path": "/abs/path/to/file.whisper", "name_map": {"UUID": "Real Name"} }
+```
+
+**`/save-samples` request:**
+```json
+{
+  "whisper_path": "/abs/path/to/file.whisper",
+  "assignments": [{"speaker_id": "UUID", "name": "Real Name"}]
+}
+```
+
+**`/extract-clip` request/response:**
+```json
+// Request
+{ "whisper_path": "/abs/path/to/file.whisper", "speaker_id": "UUID" }
+
+// Response
+{ "clip_path": "/Users/you/tmp/wsi-audio-cache/{sha256}/{speaker_id}.m4a" }
+```
+Used by the Obsidian plugin's `VoiceSpeakerAttributionModal` ▶ Play button —
+lazily extracts (via `ffmpeg`) the speaker's single longest utterance and
+caches it under `~/tmp/wsi-audio-cache/`. The cache is cleared on every
+daemon startup (`init_server()` calls `audio.clear_clip_cache()`). Segment
+selection is bounded by the audio's real duration (`whisper_file.
+best_segment_for_playback`) to guard against the `_ms_to_sec` timestamp-unit
+ambiguity picking a segment that starts past the end of the audio (see
+Known issues #3 below) — returns `404` if no in-bounds segment exists for
+that speaker.
+
+**State management:**
+- `_state` dict holds `inference` (pyannote model) and `cfg` (Config) after `init_server()` runs
+- `_ml_lock` (`threading.Lock`) serialises ML operations — pyannote is not thread-safe
+- `_initialized` bool — `/analyze` and `/save-samples` return HTTP 503 if `False`
+- The startup event calls `init_server()` which loads the model (takes 10–30 s)
+- `init_server(cfg=None)` can be called from tests with a mock config to bypass model loading
+
+**Note:** `@app.on_event("startup")` is deprecated in newer FastAPI; should eventually be migrated to a lifespan context manager. The warning is cosmetic and non-breaking.
+
+
 
 All audio I/O via `ffmpeg` subprocess. **No pydub dependency** — `pydub` was removed because `audioop` was dropped from Python 3.13+.
 
@@ -98,6 +200,9 @@ All audio I/O via `ffmpeg` subprocess. **No pydub dependency** — `pydub` was r
 - `load_full_audio(audio_path)` → `(np.ndarray[float32], 16000)` — decodes entire file (used for reference sample M4As)
 - `save_segment(audio_path, start_sec, end_sec, dest_path)` — encodes time slice to AAC M4A at 16kHz mono 64kbps
 - `load_audio(path, name)` → `(path, 16000)` — compatibility shim, no-op decode
+- `get_duration(audio_path)` → `float` seconds, via `ffprobe` — used to bound segment selection for `/extract-clip`
+- `clip_cache_path(file_hash, speaker_id)` → `Path` under `~/tmp/wsi-audio-cache/{file_hash}/{speaker_id}.m4a`
+- `clear_clip_cache()` — deletes `~/tmp/wsi-audio-cache/` entirely; called once from `server.init_server()` on every daemon startup
 
 **ffmpeg decode pattern (to raw PCM):**
 ```
@@ -218,6 +323,32 @@ Core of the reference management system. Three responsibilities:
 
 ## CLI command flow
 
+### `analyze` command (new)
+
+```
+whisper-speaker-id analyze --input <path.whisper> [--json]
+```
+- Calls `analyze_whisper_file()` (pure, no writes)
+- `--json` flag outputs machine-readable JSON matching the `/analyze` HTTP response schema
+- Without `--json`, prints human-readable match summary (same format as `identify` but no prompts)
+
+### `apply` command (new)
+
+```
+whisper-speaker-id apply --input <path.whisper> --name-map '{"UUID":"Name"}'
+```
+- Calls `update_whisper_file(path, name_map)` directly
+- Used as the CLI fallback when the HTTP daemon is unavailable
+
+### `serve` command (new)
+
+```
+whisper-speaker-id serve [--port 8765] [--host 127.0.0.1]
+```
+- Starts the FastAPI server via `uvicorn.run()`
+- Loads the embedding model on startup (10–30 s)
+- Intended to be run as a background daemon; the Obsidian plugin auto-starts it if not running
+
 ### `identify` command
 
 ```
@@ -287,6 +418,8 @@ After any speaker is named, they are appended to `known_names` for the rest of t
 | `huggingface_hub>=0.20` | Model downloads |
 | `omegaconf>=2.1` | Undeclared transitive dep of pyannote (needed to load PyTorch checkpoint) |
 | `prompt_toolkit>=3.0` | Fuzzy autocomplete in interactive prompts |
+| `fastapi>=0.100` | HTTP API server for daemon mode |
+| `uvicorn>=0.22` | ASGI server for FastAPI |
 | `ffmpeg` (binary) | Audio decode/encode — NOT a Python package, must be on PATH |
 
 **Python version constraint:** `>=3.11`. `audioop` was removed in Python 3.13 — this is why `pydub` was replaced with direct `ffmpeg` subprocess calls.
@@ -310,7 +443,28 @@ pipx reinstall whisper-speaker-id
 pipx inject whisper-speaker-id <package>
 ```
 
-**Build system:** Hatchling (`hatchling` backend in `pyproject.toml`)
+### Running the daemon
+
+```bash
+# Start daemon (keeps ML model loaded for fast repeated calls)
+cd ~/git/whisper-speaker-id
+.venv/bin/whisper-speaker-id serve --port 8765
+
+# Or in background (logs to /tmp/wsi-daemon.log)
+nohup .venv/bin/whisper-speaker-id serve --port 8765 > /tmp/wsi-daemon.log 2>&1 &
+
+# Check health
+curl http://127.0.0.1:8765/health
+```
+
+**Important:** Use the full venv path (`.venv/bin/whisper-speaker-id`) — the binary is not on the system PATH when started from Obsidian.
+
+### Running tests
+
+```bash
+cd ~/git/whisper-speaker-id
+.venv/bin/pytest tests/ -v   # 25 tests: test_analyze.py, test_server.py, test_cli_commands.py
+```
 
 ---
 

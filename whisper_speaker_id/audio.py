@@ -11,6 +11,23 @@ import numpy as np
 MIN_SEGMENT_DURATION = 1.0  # seconds — segments shorter than this are skipped
 TARGET_SAMPLE_RATE = 16000
 
+# Cache dir for on-demand playback clips extracted for the Obsidian plugin's
+# "Play" button (distinct from the embedding cache in cache.py and the
+# permanent reference samples_dir used for speaker matching). Cleared on
+# every daemon startup — see server.py:init_server.
+CLIP_CACHE_DIR = Path.home() / "tmp" / "wsi-audio-cache"
+
+
+def clear_clip_cache() -> None:
+    """Delete and recreate the playback clip cache directory."""
+    shutil.rmtree(CLIP_CACHE_DIR, ignore_errors=True)
+    CLIP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def clip_cache_path(whisper_file_hash: str, speaker_id: str) -> Path:
+    """Return the cache path for a given whisper file hash + speaker id."""
+    return CLIP_CACHE_DIR / whisper_file_hash / f"{speaker_id}.m4a"
+
 
 def _require_ffmpeg() -> str:
     path = shutil.which("ffmpeg")
@@ -19,6 +36,37 @@ def _require_ffmpeg() -> str:
             "ffmpeg not found on PATH. Install it with: brew install ffmpeg"
         )
     return path
+
+
+def _require_ffprobe() -> str:
+    path = shutil.which("ffprobe")
+    if not path:
+        raise RuntimeError(
+            "ffprobe not found on PATH. Install it with: brew install ffmpeg"
+        )
+    return path
+
+
+def get_duration(audio_path: Path) -> float:
+    """
+    Return the duration (seconds) of an audio file via ffprobe.
+
+    Used as a sanity bound when picking a segment for playback — some
+    .whisper files have ambiguous start/end timestamp units (see
+    whisper_file._ms_to_sec) that can occasionally produce a segment start
+    time far beyond the audio's actual length; clamping against the real
+    duration avoids extracting a silent/empty clip.
+    """
+    ffprobe = _require_ffprobe()
+    cmd = [
+        ffprobe,
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(audio_path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, check=True, text=True)
+    return float(result.stdout.strip())
 
 
 def load_audio(audio_path: Path, audio_name: str) -> tuple[Path, int]:

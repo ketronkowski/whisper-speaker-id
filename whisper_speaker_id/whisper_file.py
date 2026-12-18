@@ -103,6 +103,43 @@ def load_whisper_file(path: Path) -> WhisperFile:
     )
 
 
+def longest_segment_by_speaker(segments: list[Segment]) -> dict[str, Segment]:
+    """
+    Return {speaker_id: longest_segment} — the single longest-duration segment
+    for each speaker present in `segments`. Used to pick a representative
+    audio clip for playback/preview.
+    """
+    result: dict[str, Segment] = {}
+    for seg in segments:
+        if not seg.speaker_id:
+            continue
+        current = result.get(seg.speaker_id)
+        if current is None or seg.duration > current.duration:
+            result[seg.speaker_id] = seg
+    return result
+
+
+def best_segment_for_playback(
+    segments: list[Segment], speaker_id: str, max_end: float
+) -> Segment | None:
+    """
+    Return the longest segment for `speaker_id` whose start time is within
+    the audio's actual duration (`max_end`, in seconds).
+
+    Some .whisper files have ambiguous start/end timestamp units (see
+    `_ms_to_sec`) that can occasionally produce a segment whose computed
+    start time is far beyond the audio's real length. Falling back to the
+    next-longest in-bounds segment avoids extracting a silent/garbage clip.
+    Returns None if the speaker has no segment within bounds.
+    """
+    candidates = sorted(
+        (s for s in segments if s.speaker_id == speaker_id and s.start < max_end),
+        key=lambda s: s.duration,
+        reverse=True,
+    )
+    return candidates[0] if candidates else None
+
+
 def extract_audio(whisper_path: Path, audio_name: str, dest_dir: Path) -> Path:
     """Extract the audio file from the ZIP to dest_dir. Returns the extracted path."""
     with zipfile.ZipFile(whisper_path, "r") as zf:
