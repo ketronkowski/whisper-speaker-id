@@ -430,11 +430,11 @@ After any speaker is named, they are appended to `known_names` for the rest of t
 
 ```bash
 # Install locally for development
-cd ~/git/whisper-speaker-id
+cd ~/git/ketronkowski/whisper-speaker-id
 pip install -e .
 
 # Install globally via pipx (preferred for day-to-day use)
-pipx install ~/git/whisper-speaker-id
+pipx install ~/git/ketronkowski/whisper-speaker-id
 
 # After code changes, pick up new version
 pipx reinstall whisper-speaker-id
@@ -447,7 +447,7 @@ pipx inject whisper-speaker-id <package>
 
 ```bash
 # Start daemon (keeps ML model loaded for fast repeated calls)
-cd ~/git/whisper-speaker-id
+cd ~/git/ketronkowski/whisper-speaker-id
 .venv/bin/whisper-speaker-id serve --port 8765
 
 # Or in background (logs to /tmp/wsi-daemon.log)
@@ -462,7 +462,7 @@ curl http://127.0.0.1:8765/health
 ### Running tests
 
 ```bash
-cd ~/git/whisper-speaker-id
+cd ~/git/ketronkowski/whisper-speaker-id
 .venv/bin/pytest tests/ -v   # 25 tests: test_analyze.py, test_server.py, test_cli_commands.py
 ```
 
@@ -500,3 +500,5 @@ cd ~/git/whisper-speaker-id
 7. **Lightning checkpoint upgrade warnings** — pyannote prints harmless warnings about Lightning checkpoint format upgrades. These are cosmetic and do not affect results.
 
 8. **Duplicate speaker entries in MacWhisper** — a single person can appear as two separate `Speaker` entries with different UUIDs (e.g. if they were re-identified at some point). Both will contribute samples to the same named directory, but the second will be skipped if the directory already has `SAMPLE_MAX_COUNT` samples.
+
+9. **Moving the clone breaks `.venv` and `pipx reinstall`** — venv scripts have the clone's absolute path baked into their shebangs, and pipx records the source path it was installed from. After moving the clone, recreate `.venv` (`rm -rf .venv && python3 -m venv .venv && .venv/bin/pip install -e .`) and re-point pipx with `pipx install --force <new path>`. The pipx-installed binary itself (`~/.local/bin/whisper-speaker-id`) is a non-editable copy and keeps working.

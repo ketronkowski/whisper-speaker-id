@@ -164,7 +164,7 @@ whisper-speaker-id serve --port 8765
 nohup whisper-speaker-id serve --port 8765 > /tmp/wsi-daemon.log 2>&1 &
 
 # Using the local venv (required if not installed globally via pipx)
-~/git/whisper-speaker-id/.venv/bin/whisper-speaker-id serve --port 8765
+~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id serve --port 8765
 ```
 
 The daemon logs startup progress to stdout. Wait for:
@@ -373,10 +373,10 @@ The [obsidean-meeting](https://github.com/ketronkowski/obsidean-meeting) Obsidia
 **Setup:**
 
 1. Install the plugin in Obsidian
-2. Start the daemon: `~/git/whisper-speaker-id/.venv/bin/whisper-speaker-id serve`
+2. Start the daemon: `~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id serve`
 3. In Obsidian plugin settings → Voice Service, set the binary path to the full venv path:
    ```
-   ~/git/whisper-speaker-id/.venv/bin/whisper-speaker-id
+   ~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id
    ```
 4. The plugin auto-detects if the daemon is running (health check on port 8765)
 
